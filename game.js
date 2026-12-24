@@ -545,6 +545,28 @@ const hoverHint = document.getElementById('hover-hint');
 const caption = document.getElementById('caption');
 const loadingEl = document.getElementById('loading');
 const flashEl = document.getElementById('flash');
+const joystick = document.getElementById('joystick');
+const joyKnob = document.getElementById('joy-knob');
+const pauseBtn = document.getElementById('pause-btn');
+
+// mobile / touch detection (drives control scheme + wording)
+const touchMode =
+  (typeof matchMedia !== 'undefined' && matchMedia('(pointer: coarse)').matches) ||
+  navigator.maxTouchPoints > 0;
+
+// swap the help text + enter line to match the device
+const helpEl = overlay.querySelector('.help');
+const enterEl = overlay.querySelector('.enter');
+if (touchMode) {
+  helpEl.innerHTML =
+    '<li><b>Tap</b> &mdash; start</li>' +
+    '<li><b>Left side stick</b> &mdash; walk</li>' +
+    '<li><b>Drag right side</b> &mdash; look around</li>' +
+    '<li><b>Tap a picture</b> &mdash; view up close</li>' +
+    '<li><b>&#9776; button</b> &mdash; pause</li>' +
+    '<li><b>Door on the back wall</b> &mdash; the wind room</li>';
+  enterEl.textContent = 'tap anywhere to enter';
+}
 
 function triggerFlash() {
   if (!flashEl) return;
@@ -601,7 +623,7 @@ function startFocus(group) {
   caption.innerHTML =
     `<div class="title">${d.title}</div>` +
     (d.artist ? `<div class="artist">${d.artist}</div>` : '') +
-    `<div class="exit">click or esc to step back</div>`;
+    `<div class="exit">${touchMode ? 'tap to step back' : 'click or esc to step back'}</div>`;
   caption.classList.remove('hidden');
   hoverHint.classList.add('hidden');
 
@@ -635,7 +657,7 @@ function startFocusFlying(group) {
   caption.innerHTML =
     `<div class="title">${d.title}</div>` +
     (d.artist ? `<div class="artist">${d.artist}</div>` : '') +
-    `<div class="exit">click or esc to let it go</div>`;
+    `<div class="exit">${touchMode ? 'tap to let it go' : 'click or esc to let it go'}</div>`;
   caption.classList.remove('hidden');
   hoverHint.classList.add('hidden');
 
@@ -653,22 +675,50 @@ function startReturn() {
   startTween(savePos, saveQuat, 0.7, null);
 }
 
-controls.addEventListener('lock', () => {
+function enter() {
   locked = true;
   overlay.classList.add('hidden');
   crosshair.classList.remove('hidden');
-});
+  unlockAudio();
+}
 
-controls.addEventListener('unlock', () => {
+function exit() {
   locked = false;
+  clearJoy();
   crosshair.classList.add('hidden');
   if (focused) startReturn();
   overlay.classList.remove('hidden');
+}
+
+// iOS/Safari: media elements must be played once inside a user gesture
+// before they can be started programmatically (e.g. the wind-room song).
+function unlockAudio() {
+  [pictureAudio, room2Audio].forEach((a) => {
+    if (!a) return;
+    a.muted = true;
+    a.play()
+      .then(() => { a.pause(); a.currentTime = 0; a.muted = false; })
+      .catch(() => { a.muted = false; });
+  });
+}
+
+controls.addEventListener('lock', enter);
+controls.addEventListener('unlock', exit);
+
+overlay.addEventListener('click', () => {
+  if (touchMode) enter();
+  else controls.lock();
 });
 
-overlay.addEventListener('click', () => controls.lock());
+if (pauseBtn) {
+  pauseBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (locked) exit();
+  });
+}
 
-renderer.domElement.addEventListener('mousedown', () => {
+renderer.domElement.addEventListener('mousedown', (e) => {
+  if (touchMode && performance.now() - lastTouchTime < 700) return; // synthesized mouse event
   if (!locked) return;
   if (focused) {
     startReturn();
@@ -686,6 +736,133 @@ renderer.domElement.addEventListener('mousedown', () => {
     }
   }
 });
+
+// ---------------- touch controls (mobile) ----------------
+const joy = { x: 0, y: 0 };
+let joyId = null, joyOrigin = null;
+let lookId = null, lookLast = null;
+let tapInfo = null;
+let lastTouchTime = 0;
+const JOY_RADIUS = 52;
+
+function setJoy(dx, dy) {
+  const len = Math.hypot(dx, dy);
+  const k = len > JOY_RADIUS ? JOY_RADIUS / len : 1;
+  joy.x = (dx * k) / JOY_RADIUS;
+  joy.y = (dy * k) / JOY_RADIUS;
+  joyKnob.style.transform = `translate(${dx * k}px, ${dy * k}px)`;
+}
+
+function clearJoy() {
+  joy.x = 0;
+  joy.y = 0;
+  joyKnob.style.transform = 'translate(0, 0)';
+}
+
+const _lookEuler = new THREE.Euler(0, 0, 0, 'YXZ');
+function rotateLook(dx, dy) {
+  _lookEuler.setFromQuaternion(camera.quaternion, 'YXZ');
+  _lookEuler.y -= dx * 0.0032;
+  _lookEuler.x -= dy * 0.0032;
+  _lookEuler.x = THREE.MathUtils.clamp(_lookEuler.x, -1.45, 1.45);
+  camera.quaternion.setFromEuler(_lookEuler);
+}
+
+// tap = select the picture you point at (falls back to the crosshair)
+function tapAt(clientX, clientY) {
+  if (!locked) return;
+  if (focused) {
+    if (!tween) startReturn();
+    return;
+  }
+  if (tween) return;
+  const ndc = new THREE.Vector2(
+    (clientX / window.innerWidth) * 2 - 1,
+    -(clientY / window.innerHeight) * 2 + 1
+  );
+  raycaster.setFromCamera(ndc, camera);
+  let hits = raycaster.intersectObjects(pictureGroups.concat(flyingGroups), true);
+  if (!hits.length) {
+    raycaster.setFromCamera(CENTER, camera);
+    hits = raycaster.intersectObjects(pictureGroups.concat(flyingGroups), true);
+  }
+  if (hits.length) {
+    let g = hits[0].object;
+    while (g && !pictureGroups.includes(g) && !flyingGroups.includes(g)) g = g.parent;
+    if (g) {
+      if (pictureGroups.includes(g)) startFocus(g);
+      else startFocusFlying(g);
+    }
+  }
+}
+
+function onTouchStart(e) {
+  if (!locked) return;
+  lastTouchTime = performance.now();
+  for (const t of e.changedTouches) {
+    // left ~40% of the screen is the walk stick, anywhere else is look
+    if (joyId === null && t.clientX < window.innerWidth * 0.4) {
+      joyId = t.identifier;
+      joyOrigin = { x: t.clientX, y: t.clientY };
+    } else if (lookId === null) {
+      lookId = t.identifier;
+      lookLast = { x: t.clientX, y: t.clientY };
+      tapInfo = { id: t.identifier, x: t.clientX, y: t.clientY, t: performance.now(), moved: 0 };
+    }
+  }
+  e.preventDefault();
+}
+
+function onTouchMove(e) {
+  if (!locked) return;
+  lastTouchTime = performance.now();
+  for (const t of e.changedTouches) {
+    if (t.identifier === joyId && joyOrigin) {
+      setJoy(t.clientX - joyOrigin.x, t.clientY - joyOrigin.y);
+    } else if (t.identifier === lookId && lookLast) {
+      const dx = t.clientX - lookLast.x;
+      const dy = t.clientY - lookLast.y;
+      rotateLook(dx, dy);
+      lookLast = { x: t.clientX, y: t.clientY };
+      if (tapInfo && tapInfo.id === t.identifier) tapInfo.moved += Math.hypot(dx, dy);
+    }
+  }
+  e.preventDefault();
+}
+
+function onTouchEnd(e) {
+  for (const t of e.changedTouches) {
+    if (t.identifier === joyId) {
+      joyId = null;
+      joyOrigin = null;
+      clearJoy();
+    }
+    if (t.identifier === lookId) {
+      lookId = null;
+      lookLast = null;
+      if (tapInfo && tapInfo.id === t.identifier) {
+        const dt = performance.now() - tapInfo.t;
+        if (dt < 280 && tapInfo.moved < 16) tapAt(tapInfo.x, tapInfo.y);
+        tapInfo = null;
+      }
+    }
+  }
+}
+
+if (touchMode) {
+  const el = renderer.domElement;
+  el.addEventListener('touchstart', onTouchStart, { passive: false });
+  el.addEventListener('touchmove', onTouchMove, { passive: false });
+  el.addEventListener('touchend', onTouchEnd, { passive: false });
+  el.addEventListener('touchcancel', onTouchEnd, { passive: false });
+}
+
+// show/hide the mobile widgets as focus state changes
+function updateTouchUI() {
+  if (!touchMode) return;
+  joystick.classList.toggle('hidden', !(locked && !focused));
+  if (pauseBtn) pauseBtn.classList.toggle('hidden', !locked);
+}
 
 window.addEventListener('keydown', (e) => {
   if (e.code === 'Escape' && locked && focused && !tween) return; // pointer unlock handles it
@@ -748,7 +925,7 @@ function setHovered(g, isFlying) {
   if (hoveredGroup) {
     if (hoveredGroup.userData.frameMat) hoveredGroup.userData.frameMat.emissive.set(0x664411);
     if (hoveredGroup.userData.photoMat) hoveredGroup.userData.photoMat.emissive.set(0xffffff);
-    hoverHint.textContent = isFlying ? 'click to slow' : 'click to view';
+    hoverHint.textContent = (touchMode ? 'tap to ' : 'click to ') + (isFlying ? 'slow' : 'view');
     hoverHint.classList.remove('hidden');
   } else {
     hoverHint.classList.add('hidden');
@@ -759,12 +936,24 @@ function updateMovement(delta) {
   velocity.x -= velocity.x * 10 * delta;
   velocity.z -= velocity.z * 10 * delta;
 
-  direction.z = Number(keys.has('KeyW')) - Number(keys.has('KeyS'));
-  direction.x = Number(keys.has('KeyD')) - Number(keys.has('KeyA'));
-  direction.normalize();
+  let ix, iz;
+  if (touchMode) {
+    // virtual joystick: +x right, screen-up is -y => forward is -joy.y
+    ix = joy.x;
+    iz = -joy.y;
+  } else {
+    direction.x = Number(keys.has('KeyD')) - Number(keys.has('KeyA'));
+    direction.z = Number(keys.has('KeyW')) - Number(keys.has('KeyS'));
+    direction.normalize();
+    ix = direction.x;
+    iz = direction.z;
+  }
 
-  if (keys.has('KeyW') || keys.has('KeyS')) velocity.z += direction.z * 400 * delta;
-  if (keys.has('KeyA') || keys.has('KeyD')) velocity.x += direction.x * 400 * delta;
+  if (Math.abs(ix) > 0.04 || Math.abs(iz) > 0.04) {
+    const len = Math.hypot(ix, iz) || 1;
+    velocity.z += (iz / len) * 400 * delta;
+    velocity.x += (ix / len) * 400 * delta;
+  }
 
   controls.moveRight(velocity.x * delta);
   controls.moveForward(velocity.z * delta);
@@ -781,8 +970,33 @@ window.addEventListener('resize', () => {
 // ---------------- debug hook (headless verification) ----------------
 window.__gallery = {
   get cameraPos() { return camera.position.toArray(); },
+  get camQuat() { return camera.quaternion.toArray(); },
   get inRoom2() { return inRoom2; },
   get timeScale() { return timeScale; },
+  get locked() { return locked; },
+  get focused() { return focused; },
+  get keys() { return [...keys]; },
+  get frameCount() { return frameCount; },
+  get touchMode() { return touchMode; },
+  get joy() { return { x: joy.x, y: joy.y }; },
+  press: (code) => keys.add(code),
+  release: (code) => keys.delete(code),
+  setPos: (x, z) => { camera.position.set(x, EYE, z); },
+  enter,
+  exit,
+  setJoy,
+  clearJoy,
+  rotateLook,
+  tapAt,
+  lookAtPhoto(i) {
+    const p = pictureGroups[i].position;
+    const m = new THREE.Matrix4().lookAt(camera.position, p, new THREE.Vector3(0, 1, 0));
+    camera.quaternion.setFromRotationMatrix(m);
+  },
+  photoScreen(i) {
+    const v = pictureGroups[i].position.clone().project(camera);
+    return [(v.x * 0.5 + 0.5) * window.innerWidth, (-v.y * 0.5 + 0.5) * window.innerHeight];
+  },
 };
 
 // ---------------- build & run ----------------
@@ -793,8 +1007,10 @@ buildFlyingPhotos();
 setTimeout(() => loadingEl.classList.add('hidden'), 2200);
 
 const clock = new THREE.Clock();
+let frameCount = 0;
 function animate() {
   requestAnimationFrame(animate);
+  frameCount++;
   const delta = Math.min(clock.getDelta(), 0.05);
 
   // bullet time easing
@@ -823,6 +1039,7 @@ function animate() {
 
   checkRoomTransition();
   updateHover();
+  updateTouchUI();
   renderer.render(scene, camera);
 }
 animate();
