@@ -114,6 +114,32 @@ function rugTexture() {
   return t;
 }
 
+function birthdayTexture() {
+  const c = document.createElement('canvas');
+  c.width = 1000; c.height = 225;
+  const g = c.getContext('2d');
+  const grad = g.createLinearGradient(0, 0, 1000, 225);
+  grad.addColorStop(0, '#ff8fab');
+  grad.addColorStop(0.5, '#ffd6a5');
+  grad.addColorStop(1, '#ff8fab');
+  g.fillStyle = grad;
+  g.fillRect(0, 0, 1000, 225);
+  g.strokeStyle = 'rgba(255,255,255,0.6)';
+  g.lineWidth = 4;
+  g.strokeRect(8, 8, 984, 209);
+  g.textAlign = 'center';
+  g.fillStyle = '#5a1a2a';
+  let px = 72;
+  g.font = `italic bold ${px}px Georgia, serif`;
+  while (px > 30 && g.measureText('Happy Birthday Mayiluuu').width > 920) {
+    px -= 2;
+    g.font = `italic bold ${px}px Georgia, serif`;
+  }
+  g.fillText('Happy Birthday Mayiluuu', 500, 145);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
 function fallbackPictureTexture(title, artist) {
   const c = document.createElement('canvas');
   c.width = 768; c.height = 512;
@@ -276,6 +302,7 @@ const PICTURES = [
   { url: 'images/IMG_20251013_083815542_HDR.jpg',   title: 'Aiyoo Bayama iruku',         artist: '', wall: 'E', offset:  2.2, size: [1.5, 2.0],   audio: 'audio/audio06.mp3' },
   { url: 'images/IMG_20251014_140834516_HDR.jpg',   title: 'Chandaaa....',               artist: '', wall: 'S', offset: -2.2, size: [1.5, 2.0],   audio: 'audio/audio07.mp3' },
   { url: 'images/IMG_20260326_171930976_HDR.jpg',   title: 'Photo eduthom frds',         artist: '', wall: 'S', offset:  2.2, size: [1.5, 2.0],   audio: 'audio/audio08.mp3' },
+  { title: 'Happy Birthday Mayiluuu', artist: '', wall: 'S', offset: 0, y: 3.9, size: [4.0, 0.9], birthday: true, audio: null },
 ];
 
 const WALL_DEF = {
@@ -329,7 +356,35 @@ texLoader.crossOrigin = 'anonymous';
 const pictureGroups = [];
 let frameMatProto = null;
 
+// Preloaded asset caches, filled before the scene is built so the first
+// frame the player sees is already complete.
+const texCache = new Map();   // url -> THREE.Texture (EXIF-corrected)
+const audioCache = new Map(); // url -> blob: object URL
+
+// Decode a photo blob into a texture. Rasterizing to a canvas applies the
+// EXIF orientation (so phone photos aren't sideways), and downscaling big
+// HDR shots keeps mobile GPU memory in check.
+function decodeImageBlob(blob) {
+  const maxEdge = touchMode ? 1280 : 1600;
+  return createImageBitmap(blob, { imageOrientation: 'from-image' }).then((bitmap) => {
+    const scale = Math.min(1, maxEdge / Math.max(bitmap.width, bitmap.height));
+    const w = Math.max(1, Math.round(bitmap.width * scale));
+    const h = Math.max(1, Math.round(bitmap.height * scale));
+    const cv = document.createElement('canvas');
+    cv.width = w;
+    cv.height = h;
+    cv.getContext('2d').drawImage(bitmap, 0, 0, w, h);
+    bitmap.close();
+    const t = new THREE.CanvasTexture(cv);
+    t.colorSpace = THREE.SRGBColorSpace;
+    t.anisotropy = renderer.capabilities.getMaxAnisotropy();
+    return t;
+  });
+}
+
 function loadPictureTexture(p, onDone) {
+  const cached = texCache.get(p.url);
+  if (cached) { onDone(cached); return; }
   const finish = (t) => {
     t.colorSpace = THREE.SRGBColorSpace;
     t.anisotropy = renderer.capabilities.getMaxAnisotropy();
@@ -341,22 +396,13 @@ function loadPictureTexture(p, onDone) {
     undefined,
     () => onDone(fallbackPictureTexture(p.title, p.artist))
   );
-  // Decode with EXIF orientation applied, so phone photos aren't sideways.
   if (!window.createImageBitmap || !window.fetch) { fallback(); return; }
   fetch(p.url)
     .then((r) => { if (!r.ok) throw new Error(r.status); return r.blob(); })
-    .then((blob) => createImageBitmap(blob, { imageOrientation: 'from-image' }))
-    .then((bitmap) => {
-      // Rasterize to a canvas: browsers may ignore the Y-flip for raw
-      // ImageBitmap texture uploads, which renders photos upside down.
-      const cv = document.createElement('canvas');
-      cv.width = bitmap.width;
-      cv.height = bitmap.height;
-      cv.getContext('2d').drawImage(bitmap, 0, 0);
-      const t = new THREE.CanvasTexture(cv);
-      bitmap.close();
-      finish(t);
-    })
+    .then((blob) => decodeImageBlob(blob).then((t) => {
+      texCache.set(p.url, t);
+      onDone(t);
+    }))
     .catch(fallback);
 }
 
@@ -364,7 +410,9 @@ function buildPicture(p) {
   const [w, h] = p.size;
   const def = WALL_DEF[p.wall];
   const group = new THREE.Group();
-  group.position.copy(def.pos(p.offset));
+  const pos = def.pos(p.offset);
+  if (p.y !== undefined) pos.y = p.y;
+  group.position.copy(pos);
   group.rotation.y = def.rotY;
 
   // frame
@@ -382,11 +430,24 @@ function buildPicture(p) {
   mat.position.z = 0.075;
   group.add(mat);
 
-  // picture surface (placeholder until texture loads)
+  // picture surface
   const picMat = new THREE.MeshStandardMaterial({ color: 0x888888, roughness: 0.9 });
   const pic = new THREE.Mesh(new THREE.PlaneGeometry(w, h), picMat);
   pic.position.z = 0.08;
   group.add(pic);
+
+  if (p.birthday) {
+    const t = birthdayTexture();
+    picMat.map = t;
+    picMat.color.set(0xffffff);
+    picMat.needsUpdate = true;
+  } else {
+    loadPictureTexture(p, (t) => {
+      picMat.map = t;
+      picMat.color.set(0xffffff);
+      picMat.needsUpdate = true;
+    });
+  }
 
   // plaque below
   const plaque = new THREE.Mesh(
@@ -405,15 +466,9 @@ function buildPicture(p) {
   scene.add(spot);
   scene.add(spot.target);
 
-  loadPictureTexture(p, (t) => {
-    picMat.map = t;
-    picMat.color.set(0xffffff);
-    picMat.needsUpdate = true;
-  });
-
   group.userData = { title: p.title, artist: p.artist, frameMat, normal, size: [w, h], audio: p.audio };
   scene.add(group);
-  pictureGroups.push(group);
+  if (!p.birthday) pictureGroups.push(group);
 }
 
 function buildPictures() {
@@ -512,6 +567,7 @@ function updateFlying(dt) {
 
 // ---------------- controls & state ----------------
 const controls = new PointerLockControls(camera, renderer.domElement);
+controls.pointerSpeed = 0.5;
 
 let locked = false;
 let focused = false;
@@ -526,10 +582,11 @@ const pictureAudio = new Audio();
 pictureAudio.preload = 'metadata';
 
 // wind room: bullet time + entry song
+const ROOM2_AUDIO_URL = 'audio/room2.mp3';
 let timeScale = 1;
 let timeScaleTarget = 1;
 let inRoom2 = false;
-const room2Audio = new Audio('audio/room2.mp3');
+const room2Audio = new Audio(ROOM2_AUDIO_URL);
 room2Audio.loop = true;
 room2Audio.preload = 'auto';
 
@@ -544,6 +601,8 @@ const crosshair = document.getElementById('crosshair');
 const hoverHint = document.getElementById('hover-hint');
 const caption = document.getElementById('caption');
 const loadingEl = document.getElementById('loading');
+const loadingLabel = document.getElementById('loading-label');
+const loadingFill = document.getElementById('loading-fill');
 const flashEl = document.getElementById('flash');
 const joystick = document.getElementById('joystick');
 const joyKnob = document.getElementById('joy-knob');
@@ -587,6 +646,8 @@ function checkRoomTransition() {
     inRoom2 = true;
     console.log('[gallery] entering wind room — flash + song');
     triggerFlash();
+    const cachedRoom2 = audioCache.get(ROOM2_AUDIO_URL);
+    if (cachedRoom2 && room2Audio.src !== cachedRoom2) room2Audio.src = cachedRoom2;
     room2Audio.currentTime = 0;
     room2Audio.play().catch(() => {});
   } else if (!nowIn2 && inRoom2) {
@@ -628,7 +689,7 @@ function startFocus(group) {
   hoverHint.classList.add('hidden');
 
   if (d.audio) {
-    pictureAudio.src = d.audio;
+    pictureAudio.src = audioCache.get(d.audio) || d.audio;
     pictureAudio.currentTime = 0;
     pictureAudio.play().catch(() => {});
   }
@@ -762,8 +823,8 @@ function clearJoy() {
 const _lookEuler = new THREE.Euler(0, 0, 0, 'YXZ');
 function rotateLook(dx, dy) {
   _lookEuler.setFromQuaternion(camera.quaternion, 'YXZ');
-  _lookEuler.y -= dx * 0.0032;
-  _lookEuler.x -= dy * 0.0032;
+  _lookEuler.y -= dx * 0.0020;
+  _lookEuler.x -= dy * 0.0020;
   _lookEuler.x = THREE.MathUtils.clamp(_lookEuler.x, -1.45, 1.45);
   camera.quaternion.setFromEuler(_lookEuler);
 }
@@ -951,8 +1012,8 @@ function updateMovement(delta) {
 
   if (Math.abs(ix) > 0.04 || Math.abs(iz) > 0.04) {
     const len = Math.hypot(ix, iz) || 1;
-    velocity.z += (iz / len) * 400 * delta;
-    velocity.x += (ix / len) * 400 * delta;
+    velocity.z += (iz / len) * 250 * delta;
+    velocity.x += (ix / len) * 250 * delta;
   }
 
   controls.moveRight(velocity.x * delta);
@@ -978,6 +1039,7 @@ window.__gallery = {
   get keys() { return [...keys]; },
   get frameCount() { return frameCount; },
   get touchMode() { return touchMode; },
+  get assets() { return { tex: texCache.size, audio: audioCache.size }; },
   get joy() { return { x: joy.x, y: joy.y }; },
   press: (code) => keys.add(code),
   release: (code) => keys.delete(code),
@@ -999,12 +1061,65 @@ window.__gallery = {
   },
 };
 
-// ---------------- build & run ----------------
-buildRoom();
-buildRoom2();
-buildPictures();
-buildFlyingPhotos();
-setTimeout(() => loadingEl.classList.add('hidden'), 2200);
+// ---------------- asset preloading & boot ----------------
+// Load every photo and music clip before the player can enter, so the room
+// is complete from the first frame (no blank walls, no mid-song buffering).
+// Photos first, then the music.
+function preloadAssets() {
+  const imageUrls = PICTURES.filter((p) => !p.birthday).map((p) => p.url)
+    .concat(FLYING_PICS.map((p) => p.url));
+  const audioUrls = PICTURES.map((p) => p.audio).filter(Boolean)
+    .concat([ROOM2_AUDIO_URL]);
+  const total = imageUrls.length + audioUrls.length;
+  let done = 0;
+  const setProgress = () => {
+    loadingLabel.textContent = `loading the gallery — ${done}/${total}`;
+    loadingFill.style.width = `${(done / total) * 100}%`;
+  };
+  const loadImage = async (url) => {
+    try {
+      const r = await fetch(url);
+      if (!r.ok) throw new Error(r.status);
+      texCache.set(url, await decodeImageBlob(await r.blob()));
+    } catch (e) {
+      console.warn('[gallery] image preload failed:', url, e);
+    }
+    done++;
+    setProgress();
+  };
+  const loadAudio = async (url) => {
+    try {
+      const r = await fetch(url);
+      if (!r.ok) throw new Error(r.status);
+      audioCache.set(url, URL.createObjectURL(await r.blob()));
+    } catch (e) {
+      console.warn('[gallery] audio preload failed:', url, e);
+    }
+    done++;
+    setProgress();
+  };
+  const jobs = imageUrls.map(loadImage).concat(audioUrls.map(loadAudio));
+  return Promise.all(jobs);
+}
+
+const bootStart = performance.now();
+overlay.classList.add('hidden'); // stays hidden until assets are ready
+
+function startGame() {
+  buildRoom();
+  buildRoom2();
+  buildPictures();
+  buildFlyingPhotos();
+  animate();
+  // short minimum display time so the loader doesn't flash by on fast nets
+  const wait = Math.max(0, 900 - (performance.now() - bootStart));
+  setTimeout(() => {
+    loadingEl.classList.add('hidden');
+    overlay.classList.remove('hidden');
+  }, wait);
+}
+
+preloadAssets().then(startGame);
 
 const clock = new THREE.Clock();
 let frameCount = 0;
@@ -1042,4 +1157,3 @@ function animate() {
   updateTouchUI();
   renderer.render(scene, camera);
 }
-animate();

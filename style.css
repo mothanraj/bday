@@ -188,18 +188,41 @@ h1 {
   text-transform: uppercase;
 }
 
-/* ---------- loading ---------- */
+/* ---------- loading (full screen, with progress) ---------- */
 #loading {
   position: fixed;
-  left: 50%;
-  bottom: 18px;
-  transform: translateX(-50%);
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  background: #0e0d0f;
+  z-index: 30;
+  transition: opacity 0.5s ease;
+}
+
+#loading-label {
   font-size: 11px;
   letter-spacing: 0.2em;
   text-transform: uppercase;
   color: #77716a;
-  z-index: 5;
-  transition: opacity 0.5s ease;
+}
+
+#loading-bar {
+  width: min(260px, 60vw);
+  height: 3px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+}
+
+#loading-fill {
+  height: 100%;
+  width: 0%;
+  border-radius: 2px;
+  background: #c9a227;
+  transition: width 0.25s ease;
 }
 
 #loading.hidden {
