@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>The Gallery Room — 3D</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div id="app"></div>
+
+  <div id="overlay">
+    <div class="panel">
+      <div class="kicker">Welcome</div>
+      <h1>Hii..! Shree</h1>
+      <p class="sub">Walk around and enjoy the pictures on the walls.</p>
+      <ul class="help">
+        <li><b>Click</b> &mdash; start</li>
+        <li><b>W A S D</b> &mdash; walk</li>
+        <li><b>Mouse</b> &mdash; look around</li>
+        <li><b>Click a picture</b> &mdash; view up close</li>
+        <li><b>Esc</b> &mdash; release the mouse</li>
+        <li><b>Door on the back wall</b> &mdash; the wind room</li>
+      </ul>
+      <div class="enter">click anywhere to enter</div>
+    </div>
+  </div>
+
+  <div id="crosshair" class="hidden">
+    <div id="hover-hint" class="hidden">click to view</div>
+  </div>
+
+  <div id="caption" class="hidden"></div>
+  <div id="flash"></div>
+  <div id="loading">loading the room…</div>
+
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+      }
+    }
+  </script>
+  <script type="module" src="game.js"></script>
+</body>
+</html>
